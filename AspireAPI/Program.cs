@@ -201,11 +201,13 @@ public class Program
         services.AddSingleton<RenderScheduleBoardHandler>();
         services.AddSingleton<ListChangedSinceHandler>();
         services.AddSingleton<SearchAspireHandler>();
+        services.AddSingleton<GetWorkTicketNotesHandler>();
         services.AddSingleton<IToolDefinition, GetJobLifecycleToolDefinition>();
         services.AddSingleton<IToolDefinition, GetCustomer360ToolDefinition>();
         services.AddSingleton<IToolDefinition, RenderScheduleBoardToolDefinition>();
         services.AddSingleton<IToolDefinition, ListChangedSinceToolDefinition>();
         services.AddSingleton<IToolDefinition, SearchAspireToolDefinition>();
+        services.AddSingleton<IToolDefinition, GetWorkTicketNotesToolDefinition>();
 
         // Operator-facing infrastructure (consumed by both stdio + admin modes):
         // - allowlist gates ListTools and CallTool so disabling a tool from the
@@ -234,6 +236,7 @@ public class Program
             router.RegisterTool("RenderScheduleBoard", p => p.GetRequiredService<RenderScheduleBoardHandler>());
             router.RegisterTool("ListChangedSince", p => p.GetRequiredService<ListChangedSinceHandler>());
             router.RegisterTool("SearchAspire", p => p.GetRequiredService<SearchAspireHandler>());
+            router.RegisterTool("GetWorkTicketNotes", p => p.GetRequiredService<GetWorkTicketNotesHandler>());
             router.RegisterGeneratedTools(sp);
             return router;
         });

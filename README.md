@@ -213,13 +213,13 @@ AspireMCP/
 ## Tool surface
 
 As of the most recent codegen run (Aspire OpenAPI spec dated Nov 2025), the
-server *registers* **163 tools**: 158 code-generated (one per `(path, method)`
-pair across the entire Aspire External REST API) + 5 hand-written
+server *registers* **164 tools**: 158 code-generated (one per `(path, method)`
+pair across the entire Aspire External REST API) + 6 hand-written
 compositions (`GetJobLifecycle`, `GetCustomer360`, `RenderScheduleBoard`,
-`ListChangedSince`, `SearchAspire`).
+`ListChangedSince`, `SearchAspire`, `GetWorkTicketNotes`).
 
-**Discovery-first default.** A fresh install only *exposes* 6 tools to MCP
-clients: the 5 compositions plus `GetVersionGetApiVersion`. Everything else
+**Discovery-first default.** A fresh install only *exposes* 7 tools to MCP
+clients: the 6 compositions plus `GetVersionGetApiVersion`. Everything else
 is registered but hidden by the allowlist. The intent is that a freshly-
 connected Claude (or any MCP client) sees a small focused surface and can
 route most queries through `SearchAspire` until the operator has tailored

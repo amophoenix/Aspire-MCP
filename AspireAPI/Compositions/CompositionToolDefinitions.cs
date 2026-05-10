@@ -77,6 +77,32 @@ namespace AspireAPI.Compositions
 """;
     }
 
+    public sealed class GetWorkTicketNotesToolDefinition : CompositionToolDefinitionBase
+    {
+        public override string Name => "GetWorkTicketNotes";
+        public override string Description =>
+            "[composition] Returns every WorkTicketVisitNote matching the filter as a CSV with columns " +
+            "WorkTicketNumber, WorkTicketID, WorkTicketVisitID, ScheduledDate, CreatedDateTime, " +
+            "CreatedByUserName, RouteName, IsPublic, Note, HasAttachments, WorkTicketUrl. Inline photo " +
+            "markers in the note body are replaced with `[image]`; HasAttachments is true when the note " +
+            "contained at least one. WorkTicketUrl points at the Aspire web UI's ticket detail page. " +
+            "Pass workTicketId to scope to one ticket, or since/until (ISO timestamps) and/or routeId for a range. " +
+            "No filter defaults to the last 30 days. Capped at 1000 rows; truncated:true in the response when hit.";
+        protected override string SchemaJson => """
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "workTicketId": { "type": "string", "description": "Aspire WorkTicketID. Scopes to a single ticket." },
+    "since":        { "type": "string", "format": "date-time", "description": "ISO timestamp; CreatedDateTime ge since." },
+    "until":        { "type": "string", "format": "date-time", "description": "ISO timestamp; CreatedDateTime le until." },
+    "routeId":      { "type": "string", "description": "Aspire RouteID. Scopes to one route." }
+  }
+}
+""";
+    }
+
     public sealed class ListChangedSinceToolDefinition : CompositionToolDefinitionBase
     {
         public override string Name => "ListChangedSince";

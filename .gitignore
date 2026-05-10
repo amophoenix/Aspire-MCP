@@ -28,3 +28,7 @@ __pycache__/
 # Note: appsettings.Development.json is currently tracked from the initial commit
 # and contains real values (ClientId/ApiKey). Rotate + untrack as a separate fix.
 appsettings.Local.json
+
+# CSV exports from GetWorkTicketNotes and other report tools land at the project
+# root; they contain tenant data and must never be committed.
+/*.csv

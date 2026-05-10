@@ -155,6 +155,7 @@ namespace AspireAPI.AdminWeb
             "GetCustomer360",
             "RenderScheduleBoard",
             "ListChangedSince",
+            "GetWorkTicketNotes",
             "GetVersionGetApiVersion",
         };
     }
