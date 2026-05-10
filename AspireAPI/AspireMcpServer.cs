@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Text.Json;
 using System.Threading;
@@ -8,29 +7,38 @@ using System.Collections.Generic;
 using System;
 using System.Linq;
 using AspireAPI.AdminWeb;
-using AspireAPI.Handlers; // Ensure Handlers namespace is included
-using AspireAPI.ToolDefinitions; // Ensure ToolDefinitions namespace is included
-using ModelContextProtocol.Server;
-using ModelContextProtocol.Protocol.Types;
+using AspireAPI.Handlers;
+using AspireAPI.ToolDefinitions;
+
+// Aliases keep the rest of the file unambiguous: the handler bodies still build
+// our local `Tool`/`CallToolResponse`/`ListToolsResult` types from McpTypes.cs;
+// the dispatcher adapts those to the protocol types right at the boundary.
+using McpProto = ModelContextProtocol.Protocol.Types;
+using McpSrv = ModelContextProtocol.Server;
+using McpTransport = ModelContextProtocol.Protocol.Transport;
 
 namespace AspireAPI;
+
 public partial class AspireMcpServer
 {
-    private readonly IMcpServer _server;
+    private readonly McpSrv.IMcpServer _server;
     private readonly TokenService _tokenService;
     private readonly ILogger<AspireMcpServer> _logger;
     private readonly AspireToolRouter _toolRouter;
     private readonly IServiceProvider _serviceProvider;
+    private readonly ToolAllowlistStore _allowlist;
+    private readonly CallTailBuffer _tail;
+
+    // Used by partial-class methods in AspireServerTools.cs (dead-code paths kept
+    // for back-compat with any external caller). These could be removed if those
+    // methods are deleted.
     private readonly ListPaymentsHandler _listPaymentsHandler;
     private readonly ListPropertiesHandler _listPropertiesHandler;
     private readonly ListContactsHandler _listContactsHandler;
     private readonly ListJobsHandler _listJobsHandler;
-    
-    // Router is now resolved from DI (singleton) — admin-mode UI shares the same
-    // router instance so its catalog/runner sees the exact same tool surface as
-    // an MCP client would.
-    private readonly ToolAllowlistStore _allowlist;
-    private readonly CallTailBuffer _tail;
+
+    private Task? _runTask;
+    private CancellationTokenSource? _runCts;
 
     public AspireMcpServer(
         TokenService tokenService,
@@ -39,6 +47,10 @@ public partial class AspireMcpServer
         AspireToolRouter toolRouter,
         ToolAllowlistStore allowlist,
         CallTailBuffer tail,
+        ILoggerFactory loggerFactory,
+        // The four hand-written list handlers are referenced in DI registration in Program.cs
+        // and resolved by the router. We don't need them as fields, but keeping the parameters
+        // ensures DI fails loudly here if a registration is dropped, instead of at first call.
         ListPaymentsHandler listPaymentsHandler,
         ListPropertiesHandler listPropertiesHandler,
         ListContactsHandler listContactsHandler,
@@ -55,160 +67,148 @@ public partial class AspireMcpServer
         _listContactsHandler = listContactsHandler;
         _listJobsHandler = listJobsHandler;
 
-        // Create the MCP server with Stdio transport
-        var options = new McpServerOptions
+        var options = new McpSrv.McpServerOptions
         {
-            ServerInfo = new ServerInfo
+            ServerInfo = new McpProto.Implementation
             {
                 Name = "aspire-mcp-server",
                 Version = "1.0.0",
-                Description = "MCP Server for Aspire Cloud API"
             },
-            Capabilities = new ServerCapabilities
+            Capabilities = new McpProto.ServerCapabilities
             {
-                Tools = new ToolsCapabilities
+                Tools = new McpProto.ToolsCapability
                 {
                     ListToolsHandler = ListToolsHandlerAsync,
-                    CallToolHandler = CallToolHandlerAsync
-                }
-            }
+                    CallToolHandler = CallToolHandlerAsync,
+                },
+            },
         };
 
-        _server = McpServer.Create(new StdioServerTransport(), options);
+        var transport = new McpTransport.StdioServerTransport(options, loggerFactory);
+        _server = McpSrv.McpServerFactory.Create(transport, options, loggerFactory, serviceProvider);
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    public Task StartAsync(CancellationToken cancellationToken)
     {
-        await _server.StartAsync(cancellationToken);
+        // RunAsync is the actual JSON-RPC dispatch loop and blocks until cancellation.
+        // Kick it off without awaiting so the IHostedService.StartAsync contract
+        // (return promptly) is respected; we await the task in StopAsync.
+        _runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _runTask = _server.RunAsync(_runCts.Token);
+        return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        await _server.StopAsync(cancellationToken);
+        _runCts?.Cancel();
+        if (_runTask != null)
+        {
+            try { await _runTask.ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+        }
     }
 
-    private async Task<ListToolsResult> ListToolsHandlerAsync(ListToolsRequest request, CancellationToken cancellationToken)
+    private async ValueTask<McpProto.ListToolsResult> ListToolsHandlerAsync(
+        McpSrv.RequestContext<McpProto.ListToolsRequestParams> ctx,
+        CancellationToken cancellationToken)
     {
-        // Get all registered tool definitions
         var toolDefinitions = _serviceProvider.GetServices<IToolDefinition>().ToList();
+        var tools = new List<McpProto.Tool>();
 
-        if (toolDefinitions == null || !toolDefinitions.Any())
+        if (!toolDefinitions.Any())
         {
-             _logger.LogError("No tool definitions found in service provider.");
-             return new ListToolsResult { Tools = new List<Tool>() };
+            _logger.LogError("No tool definitions found in service provider.");
+            return new McpProto.ListToolsResult { Tools = tools };
         }
 
-        var tools = new List<Tool>();
-        
         // Reload allowlist so out-of-band edits to Local.json are picked up
         // without restart. Cheap (one file stat + small parse).
         _allowlist.Load();
 
         foreach (var toolDef in toolDefinitions)
         {
-            // Skip tools the operator has disabled — they shouldn't appear in
-            // tools/list either, otherwise clients keep trying to call them.
             if (!_allowlist.IsAllowed(toolDef.Name)) continue;
 
             var schema = await toolDef.GetSchemaAsync(cancellationToken);
-            // Per the MCP spec, inputSchema is a nested JSON object on the wire,
-            // not a JSON string. Parse the rendered schema once here so the
-            // outer JSON-RPC serializer embeds it as an object.
             using var schemaDoc = JsonDocument.Parse(schema.ToJson());
-            tools.Add(new Tool
+            tools.Add(new McpProto.Tool
             {
                 Name = toolDef.Name,
                 Description = toolDef.Description,
-                InputSchema = schemaDoc.RootElement.Clone()
+                InputSchema = schemaDoc.RootElement.Clone(),
             });
         }
 
-        return new ListToolsResult
-        {
-            Tools = tools
-        };
+        return new McpProto.ListToolsResult { Tools = tools };
     }
 
-    private async Task<CallToolResponse> CallToolHandlerAsync(CallToolRequest request, CancellationToken cancellationToken)
+    private async ValueTask<McpProto.CallToolResponse> CallToolHandlerAsync(
+        McpSrv.RequestContext<McpProto.CallToolRequestParams> ctx,
+        CancellationToken cancellationToken)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var toolName = request.Params?.Name ?? "<unknown>";
+        var toolName = ctx.Params?.Name ?? "<unknown>";
         try
         {
-            var arguments = request.Params?.Arguments;
-
-            if (string.IsNullOrEmpty(request.Params?.Name))
+            if (string.IsNullOrEmpty(ctx.Params?.Name))
             {
                 _logger.LogError("Invalid tool request: missing tool name.");
-                return new CallToolResponse().WithError("Invalid tool request");
+                return ToProto(new CallToolResponse().WithError("Invalid tool request"));
             }
 
-            // Refuse explicitly disabled tools — even if a client kept the name
-            // from a previous tools/list call.
             _allowlist.Load();
             if (!_allowlist.IsAllowed(toolName))
             {
                 _tail.Record(new CallEntry(DateTime.UtcNow, toolName, false, 0, 403, false,
                     "tool disabled by allowlist", "mcp"));
-                return new CallToolResponse().WithError($"Tool '{toolName}' is disabled.");
+                return ToProto(new CallToolResponse().WithError($"Tool '{toolName}' is disabled."));
             }
 
-            // Use tool router to route to the appropriate handler
             var handler = _toolRouter.GetToolHandler(toolName, _serviceProvider);
-
             if (handler == null)
             {
-                 _logger.LogError($"Unknown tool requested: {toolName}");
-                 _tail.Record(new CallEntry(DateTime.UtcNow, toolName, false, 0, 404, false,
-                     "unknown tool", "mcp"));
-                 return new CallToolResponse().WithError($"Unknown tool: {toolName}");
+                _logger.LogError($"Unknown tool requested: {toolName}");
+                _tail.Record(new CallEntry(DateTime.UtcNow, toolName, false, 0, 404, false,
+                    "unknown tool", "mcp"));
+                return ToProto(new CallToolResponse().WithError($"Unknown tool: {toolName}"));
             }
 
-            // Per the MCP spec, parameterless tools may be invoked with no arguments
-            // (omitted or null). Treat null as the empty argument set.
-            // Avoid the Serialize→Deserialize string round-trip on the hot path:
-            // if `arguments` is already a JsonElement (the common SDK shape), parse
-            // it directly. Otherwise fall back to the round-trip for unfamiliar
-            // shapes coming from custom transports.
+            // Build the argument dictionary expected by handler.HandleAsync. The
+            // protocol surfaces arguments as a JsonElement (object); fall back to
+            // an empty dict when unset so parameterless tools still work.
             IDictionary<string, object> argsDictionary;
+            var arguments = ctx.Params?.Arguments;
+            var deserializeOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
             if (arguments is null)
             {
                 argsDictionary = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             }
+            else if (arguments is IDictionary<string, JsonElement> protoDict)
+            {
+                argsDictionary = protoDict.ToDictionary(
+                    kv => kv.Key,
+                    kv => (object)kv.Value,
+                    StringComparer.OrdinalIgnoreCase);
+            }
             else
             {
-                var deserializeOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-                if (arguments is JsonElement element)
-                {
-                    argsDictionary = element.ValueKind == JsonValueKind.Object
-                        ? element.Deserialize<IDictionary<string, object>>(deserializeOptions)
-                          ?? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
-                        : new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                }
-                else
-                {
-                    var argsJson = JsonSerializer.Serialize(arguments);
-                    argsDictionary = JsonSerializer.Deserialize<IDictionary<string, object>>(
-                        argsJson, deserializeOptions)
-                        ?? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                }
+                var argsJson = JsonSerializer.Serialize(arguments);
+                argsDictionary = JsonSerializer.Deserialize<IDictionary<string, object>>(
+                    argsJson, deserializeOptions)
+                    ?? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             }
 
-            // Get a valid access token
             string accessToken = await _tokenService.EnsureValidAsync(cancellationToken);
 
-            // Call the handler with the correct parameter types
             var result = await handler.HandleAsync(argsDictionary, accessToken, cancellationToken);
             sw.Stop();
             _tail.Record(new CallEntry(DateTime.UtcNow, toolName, result.Error is null,
                 sw.ElapsedMilliseconds, result.Error is null ? 200 : 500, false,
                 result.Error?.Message, "mcp"));
-            return result;
+            return ToProto(result);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Honor MCP cancellation — bubble up to the JSON-RPC layer instead of
-            // wrapping it as a tool error.
             throw;
         }
         catch (Exception ex)
@@ -217,9 +217,24 @@ public partial class AspireMcpServer
             _logger.LogError(ex, $"Error handling tool: {toolName}");
             _tail.Record(new CallEntry(DateTime.UtcNow, toolName, false,
                 sw.ElapsedMilliseconds, 500, false, ex.Message, "mcp"));
-            return new CallToolResponse().WithError($"Error calling tool: {ex.Message}");
+            return ToProto(new CallToolResponse().WithError($"Error calling tool: {ex.Message}"));
         }
     }
 
-    // Removed all other methods related to reporting, date calculations, data fetching, etc.
+    private static McpProto.CallToolResponse ToProto(CallToolResponse local)
+    {
+        var content = new List<McpProto.Content>();
+        if (local.Error != null)
+        {
+            content.Add(new McpProto.Content { Type = "text", Text = local.Error.Message ?? "" });
+            return new McpProto.CallToolResponse { Content = content, IsError = true };
+        }
+        if (local.Content != null)
+        {
+            var text = local.Content as string
+                ?? JsonSerializer.Serialize(local.Content);
+            content.Add(new McpProto.Content { Type = "text", Text = text });
+        }
+        return new McpProto.CallToolResponse { Content = content, IsError = false };
+    }
 }

@@ -53,9 +53,6 @@ namespace AspireAPI.AdminWeb
                 ClientSecret = local.ClientSecret ?? dev.ClientSecret,
                 ApiKey = local.ApiKey ?? dev.ApiKey,
                 OAuthServerUrl = local.OAuthServerUrl ?? dev.OAuthServerUrl,
-                Username = local.Username ?? dev.Username,
-                Password = local.Password ?? dev.Password,
-                CompanyKey = local.CompanyKey ?? dev.CompanyKey,
                 LocalFileExists = File.Exists(LocalPath),
             };
         }
@@ -87,15 +84,14 @@ namespace AspireAPI.AdminWeb
             SetIfProvided(aspireNode, "ApiKey", s.ApiKey);
             SetIfProvided(aspireNode, "OAuthServerUrl", s.OAuthServerUrl);
 
-            var authNode = aspireNode["Auth"] as JsonObject;
-            if (authNode is null)
+            // Auth block kept for unrelated settings (UseTokenAuth, refresh-buffer);
+            // user-level fields are no longer written by the admin UI.
+            if (aspireNode["Auth"] is JsonObject existingAuth)
             {
-                authNode = new JsonObject();
-                aspireNode["Auth"] = authNode;
+                existingAuth.Remove("Username");
+                existingAuth.Remove("Password");
+                existingAuth.Remove("CompanyKey");
             }
-            SetIfProvided(authNode, "Username", s.Username);
-            SetIfProvided(authNode, "Password", s.Password);
-            SetIfProvided(authNode, "CompanyKey", s.CompanyKey);
 
             var serialized = root.ToJsonString(WriteOptions);
             File.WriteAllText(LocalPath, serialized);
@@ -124,7 +120,6 @@ namespace AspireAPI.AdminWeb
                 var root = JsonNode.Parse(text) as JsonObject;
                 var aspire = root?["AspireApi"] as JsonObject;
                 if (aspire is null) return new RawAspireApi();
-                var auth = aspire["Auth"] as JsonObject;
                 return new RawAspireApi
                 {
                     BaseUrl = aspire["BaseUrl"]?.GetValue<string>(),
@@ -132,9 +127,6 @@ namespace AspireAPI.AdminWeb
                     ClientSecret = aspire["ClientSecret"]?.GetValue<string>(),
                     ApiKey = aspire["ApiKey"]?.GetValue<string>(),
                     OAuthServerUrl = aspire["OAuthServerUrl"]?.GetValue<string>(),
-                    Username = auth?["Username"]?.GetValue<string>(),
-                    Password = auth?["Password"]?.GetValue<string>(),
-                    CompanyKey = auth?["CompanyKey"]?.GetValue<string>(),
                 };
             }
             catch

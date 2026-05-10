@@ -27,9 +27,15 @@ by your Aspire administrator.
 ### One-time setup in the Aspire UI
 
 In the Aspire web app, navigate to: **Administration → Application → API**.
-There, **Create Client** to mint a `ClientId` / `ClientSecret` pair, choose the
-scopes the integration needs, and toggle **Active** on. The same screen lists
-the username + company key the OAuth flow needs.
+There, **Create Client** to mint a `ClientId` / `Secret` pair, choose the
+scopes the integration needs, and toggle **Active** on. That pair is the only
+credential the MCP server needs.
+
+The auth flow itself is Aspire's own: `POST /Authorization` with body
+`{ "ClientId": "...", "Secret": "..." }` returning `{ "Token": "...",
+"RefreshToken": "..." }`. It is *not* a standard OAuth2 grant, and the
+older user-level flow (`/Authorization/Login` with username/password/
+companyKey) is not used.
 
 ### Option A: web admin UI (recommended)
 
@@ -61,13 +67,7 @@ If you'd rather skip the UI, create `AspireAPI/appsettings.Local.json`
     // Sandbox is the default — change to https://cloud-api.youraspire.com for prod
     "BaseUrl": "https://cloudsandbox-api.youraspire.com",
     "ClientId": "YOUR_CLIENT_ID",
-    "ClientSecret": "YOUR_CLIENT_SECRET",
-    "OAuthServerUrl": "https://cloudsandbox-api.youraspire.com",
-    "Auth": {
-      "Username": "your-aspire-user@example.com",
-      "Password": "...",
-      "CompanyKey": "your-company-key"
-    }
+    "ClientSecret": "YOUR_CLIENT_SECRET"
   }
 }
 ```

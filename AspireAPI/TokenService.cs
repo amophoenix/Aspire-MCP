@@ -5,6 +5,9 @@ using System;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -135,7 +138,7 @@ public sealed class TokenService
         {
             var response = await client.PostAsJsonAsync(
                 refreshUrl,
-                new { refreshToken },
+                new { RefreshToken = refreshToken },
                 cancellationToken);
                 
             if (!response.IsSuccessStatusCode)
@@ -147,11 +150,10 @@ public sealed class TokenService
             }
 
             var tokenResponse = await response.Content.ReadFromJsonAsync<TokenResponse>(cancellationToken);
-            
-            // Cache the new tokens
+
             CacheTokens(tokenResponse);
-            
-            return tokenResponse.Access;
+
+            return tokenResponse.Token;
         }
         catch (HttpRequestException ex)
         {
@@ -168,55 +170,51 @@ public sealed class TokenService
     private async Task<string> LoginAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Acquiring new access token");
-        
-        // If API key auth is configured and preferred, use that instead
+
         if (!_options.Auth.UseTokenAuth)
         {
             return GetApiKey();
         }
 
-        // Get credentials from options with environment variable fallback
-        var username = _options.Auth.Username ?? Environment.GetEnvironmentVariable("ASPIRE__USERNAME");
-        var password = _options.Auth.Password ?? Environment.GetEnvironmentVariable("ASPIRE__PASSWORD");
-        var companyKey = _options.Auth.CompanyKey ?? Environment.GetEnvironmentVariable("ASPIRE__COMPANYKEY");
+        var clientId = _options.ClientId ?? Environment.GetEnvironmentVariable("ASPIRE__CLIENT_ID");
+        var clientSecret = _options.ClientSecret ?? Environment.GetEnvironmentVariable("ASPIRE__CLIENT_SECRET");
 
-        if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password) || string.IsNullOrEmpty(companyKey))
+        if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret))
         {
-            _logger.LogError("Aspire credentials not configured. Set credentials in appsettings.json or environment variables");
+            _logger.LogError("Aspire credentials not configured. Set ClientId and ClientSecret in appsettings or environment.");
             throw new InvalidOperationException(
-                "Aspire credentials not configured. Set AspireApi:Auth:Username, AspireApi:Auth:Password, and AspireApi:Auth:CompanyKey " +
-                "in appsettings.json or set ASPIRE__USERNAME, ASPIRE__PASSWORD, and ASPIRE__COMPANYKEY environment variables."
+                "Aspire credentials not configured. Set AspireApi:ClientId and AspireApi:ClientSecret in appsettings.json " +
+                "or set ASPIRE__CLIENT_ID and ASPIRE__CLIENT_SECRET environment variables."
             );
         }
 
         var client = _httpClientFactory.CreateClient();
-        var loginUrl = $"{_baseUrl.TrimEnd('/')}/Authorization/Login";
-        
+        var loginUrl = $"{_baseUrl.TrimEnd('/')}/Authorization";
+
         try
         {
             _logger.LogDebug("Sending login request to {LoginUrl}", loginUrl);
-            
+
             var response = await client.PostAsJsonAsync(
                 loginUrl,
-                new { username, password, companyKey },
+                new { ClientId = clientId, Secret = clientSecret },
                 cancellationToken);
-            
+
             if (!response.IsSuccessStatusCode)
             {
                 var errorContent = await response.Content.ReadAsStringAsync(cancellationToken);
                 _logger.LogError("Failed to authenticate with Aspire API: {StatusCode}, {Error}",
                     response.StatusCode, errorContent);
-                    
+
                 throw new InvalidOperationException(
                     $"Failed to authenticate with Aspire API: {response.StatusCode}, {errorContent}");
             }
 
             var tokenResponse = await response.Content.ReadFromJsonAsync<TokenResponse>(cancellationToken);
-            
-            // Cache the tokens
+
             CacheTokens(tokenResponse);
-            
-            return tokenResponse.Access;
+
+            return tokenResponse.Token;
         }
         catch (HttpRequestException ex)
         {
@@ -250,24 +248,57 @@ public sealed class TokenService
     /// <param name="tokenResponse">The token response from the API</param>
     private void CacheTokens(TokenResponse tokenResponse)
     {
-        // Calculate token expiration time, applying a buffer to refresh before it actually expires
         var refreshBeforeExpirationSeconds = _options.Auth.RefreshTokenBeforeExpirationSeconds;
-        var expirationTime = DateTime.UtcNow.AddSeconds(tokenResponse.ExpiresIn - refreshBeforeExpirationSeconds);
-        
-        _logger.LogDebug("Caching access token until {ExpirationTime}", expirationTime);
-        
-        // Cache the access token with expiration
-        _cache.Set(ACCESS_TOKEN_CACHE_KEY, tokenResponse.Access, expirationTime);
+        var jwtExp = ReadJwtExpiry(tokenResponse.Token);
+        var fallback = DateTime.UtcNow.AddHours(1);
+        var rawExpiry = jwtExp ?? fallback;
+        var expirationTime = rawExpiry.AddSeconds(-refreshBeforeExpirationSeconds);
+        if (expirationTime <= DateTime.UtcNow)
+        {
+            expirationTime = DateTime.UtcNow.AddMinutes(1);
+        }
 
-        // Cache the refresh token with a longer expiration (usually refresh tokens last longer)
-        // In a production system, you might want to store refresh tokens more securely
-        _cache.Set(REFRESH_TOKEN_CACHE_KEY, tokenResponse.Refresh,
-            DateTime.UtcNow.AddDays(30)); // Store refresh token for 30 days
+        _logger.LogDebug("Caching access token until {ExpirationTime} (jwt exp parsed: {JwtExpFound})", expirationTime, jwtExp.HasValue);
+
+        _cache.Set(ACCESS_TOKEN_CACHE_KEY, tokenResponse.Token, expirationTime);
+
+        if (!string.IsNullOrEmpty(tokenResponse.RefreshToken))
+        {
+            _cache.Set(REFRESH_TOKEN_CACHE_KEY, tokenResponse.RefreshToken, DateTime.UtcNow.AddDays(30));
+        }
 
         _lastAcquiredAtUtc = DateTime.UtcNow;
         _expiresAtUtc = expirationTime;
         _lastError = null;
         _lastErrorAtUtc = null;
+    }
+
+    private static DateTime? ReadJwtExpiry(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return null;
+        var parts = token.Split('.');
+        if (parts.Length < 2) return null;
+        try
+        {
+            var payload = parts[1];
+            switch (payload.Length % 4)
+            {
+                case 2: payload += "=="; break;
+                case 3: payload += "="; break;
+            }
+            payload = payload.Replace('-', '+').Replace('_', '/');
+            var json = Encoding.UTF8.GetString(Convert.FromBase64String(payload));
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("exp", out var expEl) && expEl.TryGetInt64(out var expUnix))
+            {
+                return DateTimeOffset.FromUnixTimeSeconds(expUnix).UtcDateTime;
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -322,18 +353,9 @@ public sealed record TokenStatus(
 /// </summary>
 public class TokenResponse
 {
-    /// <summary>
-    /// The access token used for API authorization.
-    /// </summary>
-    public string Access { get; set; }
-    
-    /// <summary>
-    /// The refresh token used to obtain a new access token.
-    /// </summary>
-    public string Refresh { get; set; }
-    
-    /// <summary>
-    /// The number of seconds until the access token expires.
-    /// </summary>
-    public int ExpiresIn { get; set; }
+    [JsonPropertyName("Token")]
+    public string Token { get; set; }
+
+    [JsonPropertyName("RefreshToken")]
+    public string RefreshToken { get; set; }
 }

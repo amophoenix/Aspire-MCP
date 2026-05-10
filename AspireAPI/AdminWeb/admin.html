@@ -222,22 +222,6 @@
         </label>
       </div>
 
-      <div class="card">
-        <h2>User Auth (token grant)</h2>
-        <label>
-          <span>Username</span>
-          <input type="text" id="Username" autocomplete="off" />
-        </label>
-        <label>
-          <span>Password</span>
-          <input type="password" id="Password" autocomplete="off" />
-        </label>
-        <label>
-          <span>Company Key</span>
-          <input type="text" id="CompanyKey" autocomplete="off" />
-        </label>
-      </div>
-
       <div class="toolbar">
         <button type="submit" id="save">Save</button>
         <span class="meta" id="paths"></span>
@@ -360,7 +344,7 @@
 
   <script>
   (function () {
-    const fields = ['ClientId', 'ClientSecret', 'ApiKey', 'OAuthServerUrl', 'Username', 'Password', 'CompanyKey'];
+    const fields = ['ClientId', 'ClientSecret', 'ApiKey', 'OAuthServerUrl'];
     const baseUrlSelect = document.getElementById('BaseUrl');
     const baseUrlCustom = document.getElementById('BaseUrlCustom');
     const status = document.getElementById('status');

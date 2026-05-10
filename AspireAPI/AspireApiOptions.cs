@@ -103,29 +103,11 @@ namespace AspireAPI
     /// </summary>
     public class AuthConfig
     {
-        /// <summary>
-        /// Gets or sets whether to use token-based authentication
-        /// </summary>
         public bool UseTokenAuth { get; set; } = true;
-        
-        /// <summary>
-        /// Gets or sets the username for token-based authentication
-        /// </summary>
-        public string Username { get; set; }
-        
-        /// <summary>
-        /// Gets or sets the password for token-based authentication
-        /// </summary>
-        public string Password { get; set; }
-        
-        /// <summary>
-        /// Gets or sets the company key for token-based authentication
-        /// </summary>
-        public string CompanyKey { get; set; }
-        
-        /// <summary>
-        /// Gets or sets the number of seconds before token expiration to trigger a refresh
-        /// </summary>
+
+        // Aspire's auth flow is `POST /Authorization {ClientId, Secret}` returning {Token, RefreshToken}.
+        // ClientId/ClientSecret live on AspireApiOptions itself. Username/Password/CompanyKey are no longer used.
+
         public int RefreshTokenBeforeExpirationSeconds { get; set; } = 300;
     }
 }

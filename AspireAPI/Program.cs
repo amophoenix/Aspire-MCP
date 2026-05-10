@@ -58,6 +58,18 @@ public class Program
     private static async Task RunMcpAsync(string[] args)
     {
         var builder = Host.CreateApplicationBuilder(args);
+        // Load Local.json so credentials saved via the admin UI are picked up.
+        builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false);
+
+        // stdio MCP transport owns stdout for JSON-RPC frames. Force every log
+        // line — including framework startup logs — to stderr so we never
+        // corrupt the protocol channel.
+        builder.Logging.ClearProviders();
+        builder.Logging.AddConsole(opts =>
+        {
+            opts.LogToStandardErrorThreshold = LogLevel.Trace;
+        });
+
         ConfigureSharedServices(builder.Services, builder.Configuration);
         // Wire the MCP server only in stdio mode — admin mode doesn't need it.
         builder.Services.AddSingleton<AspireMcpServer>();
@@ -180,6 +192,10 @@ public class Program
         // Hand-written compositions that bundle multiple raw endpoints into one
         // LLM-friendly verb. Registered as singleton handlers + tool definitions
         // so they show up in tools/list alongside the generated set.
+        services.AddSingleton<ListPaymentsHandler>();
+        services.AddSingleton<ListPropertiesHandler>();
+        services.AddSingleton<ListContactsHandler>();
+        services.AddSingleton<ListJobsHandler>();
         services.AddSingleton<GetJobLifecycleHandler>();
         services.AddSingleton<GetCustomer360Handler>();
         services.AddSingleton<RenderScheduleBoardHandler>();
