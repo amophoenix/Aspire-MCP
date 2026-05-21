@@ -38,12 +38,17 @@ public class Program
     public static async Task Main(string[] args)
     {
         // Two run modes:
-        //   default              -> stdio MCP server (what MCP clients launch)
-        //   --admin [--port N]   -> local web admin UI for editing appsettings.Local.json
+        //   default              -> stdio MCP server (what MCP clients launch);
+        //                           co-hosts the admin UI on 127.0.0.1:5050 in
+        //                           the same process so operators don't need a
+        //                           second terminal. If the port is busy, the
+        //                           MCP side still starts.
+        //   --admin [--port N]   -> admin UI only, no stdio MCP. Use this when
+        //                           the MCP server is already running under a
+        //                           different MCP client and you just want to
+        //                           open the editor.
         // The admin UI binds 127.0.0.1 only and has no auth — it must never be
-        // exposed on a network. The two modes are mutually exclusive so the
-        // admin port can never collide with another instance launched by an
-        // MCP client.
+        // exposed on a network.
         var adminMode = args.Any(a => a == "--admin");
         if (adminMode)
         {
@@ -75,12 +80,44 @@ public class Program
         builder.Services.AddSingleton<AspireMcpServer>();
         builder.Services.AddHostedService<AspireMcpServerHostedService>();
         var host = builder.Build();
-        await host.RunAsync();
+
+        // Co-host the admin UI in-process so MCP clients (Claude Desktop) bring
+        // it up automatically — operator doesn't need a second terminal. If the
+        // port is already taken (another MCP client launched a parallel server),
+        // log it to stderr and continue; stdio MCP stays functional.
+        WebApplication? adminApp = null;
+        try
+        {
+            adminApp = BuildAdminApp(args, ParsePortArg(args) ?? DefaultAdminPort);
+            await adminApp.StartAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[aspire-mcp] admin UI failed to start: {ex.Message}");
+            adminApp = null;
+        }
+
+        try
+        {
+            await host.RunAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            if (adminApp is not null)
+            {
+                await adminApp.StopAsync().ConfigureAwait(false);
+            }
+        }
     }
 
     private static async Task RunAdminAsync(string[] args)
     {
-        var port = ParsePortArg(args) ?? DefaultAdminPort;
+        var app = BuildAdminApp(args, ParsePortArg(args) ?? DefaultAdminPort);
+        await app.RunAsync();
+    }
+
+    private static WebApplication BuildAdminApp(string[] args, int port)
+    {
         var builder = WebApplication.CreateBuilder(args);
 
         // Load Local.json so the admin UI sees current values when re-opened.
@@ -91,6 +128,14 @@ public class Program
         builder.WebHost.ConfigureKestrel(opts =>
         {
             opts.Listen(IPAddress.Loopback, port);
+        });
+
+        // Suppress request logs going to stdout — when co-hosted alongside stdio
+        // MCP, anything on stdout corrupts the JSON-RPC channel.
+        builder.Logging.ClearProviders();
+        builder.Logging.AddConsole(opts =>
+        {
+            opts.LogToStandardErrorThreshold = LogLevel.Trace;
         });
 
         ConfigureSharedServices(builder.Services, builder.Configuration);
@@ -113,7 +158,7 @@ public class Program
         app.MapAdminEndpoints();
 
         Console.Error.WriteLine($"[aspire-mcp] admin UI listening on http://127.0.0.1:{port}/admin");
-        await app.RunAsync();
+        return app;
     }
 
     private static int? ParsePortArg(string[] args)
