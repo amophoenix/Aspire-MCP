@@ -21,8 +21,8 @@ namespace AspireAPI.AdminWeb
     /// Probed: every code-generated tool whose method is GET *and* has no path
     /// parameters (i.e. collection list endpoints). Skipped: writes
     /// (POST/PUT/PATCH/DELETE — could create data), GET-by-id (no id to
-    /// supply), hand-written compositions (already curated), SearchAspire
-    /// (depends on Anthropic, separate concern).
+    /// supply), hand-written compositions (already curated, including
+    /// SearchAspire).
     ///
     /// Classifications:
     ///   populated   — 200, body contained at least one record. Recommend ENABLE.
